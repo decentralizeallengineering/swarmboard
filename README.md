@@ -1,0 +1,79 @@
+![swarmboard](docs/banner.gif)
+
+# swarmboard
+
+One board that many coding agents work from. An agent takes a task, works in its own git worktree, and the task closes only when its check passes on the merged code. Works with any agent that has a command line.
+
+A swarm is many workers on the board. A workflow is a board whose tasks wait for each other. It is the same machinery, one SQLite file and about 500 lines of Python.
+
+```
+$ swarmboard plan plan.json
+$ swarmboard run --agent "claude -p --model haiku" --agent "claude -p --model opus" --agents 8
+$ swarmboard status
+```
+
+The finished work is on the branch `swarm/board`. Your own checkout is not touched.
+
+## Install
+
+```
+pip install git+https://github.com/decentralizeallengineering/swarmboard
+```
+
+Linux and macOS, Python 3.9 or newer, git. As a Claude Code plugin it brings two skills: writing a plan, and [choosing a design](skills/choose-design/SKILL.md) (when to use a swarm, a pipeline, one agent, and when to change):
+
+```
+/plugin marketplace add decentralizeallengineering/swarmboard
+/plugin install swarmboard@swarmboard
+```
+
+## A plan
+
+```json
+{"protect": ["tests/*"],
+ "final": "make test",
+ "tasks": [
+  {"id": "list", "goal": "Print a JSON list of the modules in src/ without a docstring. Print only the list."},
+  {"id": "write", "each": "list", "goal": "Write the module docstring of {item}.", "check": "python tools/has_docstring.py {item}"},
+  {"id": "sum", "needs": ["write"], "goal": "Print a two-line summary for the change log."}]}
+```
+
+- `check` is a command that fails now and exits 0 when the task is done. A task without one delivers what the agent prints.
+- `needs` waits for other tasks. `each` makes one task per item of a list another task printed. `{result:ID}` puts another task's result into the goal.
+- `protect` names files no agent may change. `final` runs once, when everything is done.
+
+## Rules it learned the hard way
+
+Each of these went wrong for us while running agents. Each has a test.
+
+| What went wrong | What the board does |
+|---|---|
+| agents repeated a failure all night | the same failure twice moves the task to the next stronger agent; at the top it stops and says why |
+| landing was slower than building | a landing reruns only that task's check; the full suite runs once at the end |
+| work passed alone and broke beside other work | the check runs again on the merged code, and a merge that breaks it is taken back |
+| a check passed without any work | a check that passes before the agent starts is refused |
+| an agent edited the test instead of the code | protected files cannot land |
+| an outage used up every task's tries | an outage costs no try, and the whole swarm waits once instead of each agent alone |
+| a killed run lost or repeated finished work | every claim has a lease; finished tasks are never run again |
+| the swarm ran on and on | a time limit always, and a limit on runs if you set `--max-runs` |
+
+## A bad night in 20 seconds
+
+`python3 bench/night.py` runs 200 tasks on 40 stand-in agents that take 1 to 3 seconds each. One task in eight is too hard for the weak agent, the model service fails, and halfway the whole swarm is killed with SIGKILL and started again:
+
+```
+killed after 9 s with 100 of 200 landed; starting again
+200 of 200 results are on the branch and right; 0 finished tasks were done twice; 20 s in all; exit 0
+```
+
+This proves the machinery. It says nothing about how good your agents are.
+
+## Limits
+
+- One machine. The board is a local file.
+- Agents run with the rights you give them. A worktree is not a sandbox.
+- The checks decide. A weak check lets weak work through.
+
+## Neighbours
+
+[supra-orchestrator](https://github.com/decentralizeallengineering/supra-orchestrator) keeps track of sessions a person talks to; swarmboard hands tasks to agents nobody talks to. [landbot](https://github.com/decentralizeallengineering/landbot) is a merge queue for branches that already exist. [escalator](https://github.com/decentralizeallengineering/escalator) takes one patch from a local model to a stronger one. [decaying-context-marketplace](https://github.com/decentralizeallengineering/decaying-context-marketplace) keeps facts across boards.

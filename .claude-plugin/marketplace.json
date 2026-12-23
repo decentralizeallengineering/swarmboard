@@ -1,0 +1,14 @@
+{
+  "name": "swarmboard",
+  "description": "One board for swarms and workflows of coding agents",
+  "owner": {
+    "name": "decentralizeallengineering"
+  },
+  "plugins": [
+    {
+      "name": "swarmboard",
+      "source": "./",
+      "description": "One board for swarms and workflows of coding agents"
+    }
+  ]
+}

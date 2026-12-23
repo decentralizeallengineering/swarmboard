@@ -1,0 +1,4 @@
+#!/bin/sh
+# Lets the plugin run without an install: Claude Code puts a plugin's bin folder on the PATH of its shell.
+here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+PYTHONPATH="$here/src${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m swarmboard "$@"

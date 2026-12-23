@@ -1,0 +1,143 @@
+"""What a person relies on when they leave a swarm alone for a night. Agents are stand-ins, git and SQLite are real."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from swarmboard.board import Board, BoardError
+from swarmboard.swarm import Swarm, signature
+
+AGENT = f'"{sys.executable}" "{Path(__file__).with_name("agent.py")}"'
+
+
+@pytest.fixture
+def lab(tmp_path):
+    class Lab:
+        repo, board, said = tmp_path / "repo", None, []
+
+        def git(self, *args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout
+
+        def swarm(self, ladder=(AGENT,), **more):
+            return Swarm(self.board, self.repo, list(ladder), **{"pause": 0.2, "say": self.said.append, "minutes": 1, **more})
+
+        def run(self, *tasks, ladder=(AGENT,), plan=None, **more):
+            self.board.load({"tasks": list(tasks), **(plan or {})})
+            return self.swarm(ladder, **more).run()
+
+        def shipped(self, name):
+            return self.git("show", f"swarm/board:{name}").strip()
+
+        def prompts(self):
+            return (tmp_path / ".swarmboard/prompts.log").read_text().split("\n=====\n")
+    lab = Lab()
+    lab.said = []
+    lab.repo.mkdir()
+    lab.git("init", "-q", "-b", "main")
+    (lab.repo / "read.me").write_text("start\n")
+    lab.git("add", "."), lab.git("commit", "-q", "-m", "start")
+    lab.board = Board(tmp_path / ".swarmboard/board.db")
+    return lab
+
+
+def write(name, text="x", **more):
+    return {"id": name.replace("/", "-"), "goal": f"write {name} {text}", "check": f"grep -q {text} {name}", **more}
+
+
+def test_many_agents_land_everything_and_leave_your_checkout_alone(lab):
+    assert lab.run(*[write(f"f{n}.txt") for n in range(20)], agents=8)
+    assert all(lab.shipped(f"f{n}.txt") == "x" for n in range(20))
+    assert lab.git("status", "--short") == "" and not (lab.repo / "f1.txt").exists()
+    assert lab.board.figures()["runs"] == 20
+
+
+def test_two_workers_never_claim_one_task_and_a_silent_one_loses_it(lab):
+    lab.board.load({"tasks": [write("a")]})
+    assert lab.board.claim("one", lease=0.3)["id"] == "a" and lab.board.claim("two", lease=9) is None
+    time.sleep(0.4)
+    assert lab.board.claim("two", lease=9)["id"] == "a"
+    assert not lab.board.beat("a", "one", 9) and lab.board.finish("a", "one", 0, time.time(), "done") == "lost"
+
+
+def test_a_restart_frees_the_claims_of_a_killed_swarm_at_once(lab):
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    lab.board.load({"tasks": [write("a")]})
+    lab.board.claim(f"{os.uname().nodename}-{gone.pid}-0", lease=3600)
+    assert lab.run(write("a"), minutes=0.1)
+
+
+def test_finished_work_survives_a_stop(lab):
+    tasks = [write(f"f{n}") for n in range(6)]
+    assert not lab.run(*tasks, max_runs=3)
+    assert lab.board.counts() == {"done": 3, "open": 3}
+    assert lab.run(*tasks) and lab.board.figures()["runs"] == 6
+
+
+def test_same_failure_twice_calls_the_stronger_agent(lab):
+    assert lab.run({**write("a"), "goal": "hard: write a x"}, ladder=(AGENT + " weak", AGENT + " strong"))
+    assert lab.board.figures()["outcomes"] == {"failed": 2, "done": 1}
+    assert "Do something different" in lab.prompts()[1]
+
+
+def test_nobody_stronger_left_means_stuck_with_the_reason(lab):
+    assert not lab.run({"id": "a", "goal": "nothing", "check": "echo no such luck; exit 1"}, write("b", needs=["a"]), write("c"))
+    assert lab.board.counts() == {"stuck": 1, "open": 1, "done": 1}
+    assert "no such luck" in lab.board.figures()["stuck"][0]["why"] and lab.board.figures()["runs"] == 3
+
+
+def test_an_outage_costs_no_try_and_pauses_everyone_once(lab):
+    (lab.board.path.parent / "outage").touch()
+    assert lab.run(write("a"), write("b"), tries=1)
+    assert lab.board.figures()["outcomes"] == {"fault": 1, "done": 2} and sum("everyone waits" in s for s in lab.said) == 1
+
+
+def test_a_check_that_passes_before_the_work_is_refused(lab):
+    assert not lab.run({"id": "a", "goal": "write a x", "check": "true"})
+    assert "proves nothing" in lab.board.figures()["stuck"][0]["why"]
+
+
+def test_an_agent_that_edits_a_protected_test_is_refused(lab):
+    assert not lab.run(write("tests/a.py"), plan={"protect": ["tests/*"]})
+    assert "changed protected files: tests/a.py" in lab.board.figures()["stuck"][0]["why"]
+
+
+def test_work_that_passes_alone_but_breaks_beside_other_work_does_not_land(lab):
+    one = {"id": "one", "goal": "write a x sleep 0.1", "check": "test -f a && ! test -f b"}
+    two = {"id": "two", "goal": "write b x sleep 1.5", "check": "test -f b && ! test -f a"}
+    assert not lab.run(one, two, agents=2, minutes=0.1)
+    assert lab.shipped("a") == "x" and "b" not in lab.git("ls-tree", "--name-only", "swarm/board").split()
+    assert lab.board.figures()["outcomes"]["conflict"] == 1
+
+
+def test_a_workflow_fans_out_gathers_and_passes_results_on(lab):
+    assert lab.run({"id": "list", "goal": 'say ["red", "blue"]'}, {"id": "paint", "each": "list", "goal": "say dark {item}"}, {"id": "sum", "goal": "say all: {result:paint}"})
+    with lab.board.open() as db:
+        got = {r["id"]: r["result"] for r in db.execute("select id, result from tasks")}
+    assert json.loads(got["paint"]) == ["dark red", "dark blue"] and got["sum"] == 'all: ["dark red", "dark blue"]'
+
+
+def test_a_fact_reaches_later_agents(lab):
+    lab.board.note("port 5433 must be free")
+    lab.run(write("a"))
+    assert "port 5433 must be free" in lab.prompts()[0]
+
+
+def test_final_check_decides(lab):
+    assert not lab.run(write("a"), plan={"final": "test -f missing"}) and any("final check FAILS" in s for s in lab.said)
+
+
+@pytest.mark.parametrize("tasks, words", [([{"id": "a", "goal": "x", "needs": ["b"]}], "not on the board"), ([{"id": "a", "goal": "x", "needs": ["b"]}, {"id": "b", "goal": "x", "needs": ["a"]}], "wait for each other"),
+                                          ([{"id": "a", "goal": "x", "chekc": "y"}], "does not know")])
+def test_a_bad_plan_is_refused_whole(lab, tasks, words):
+    with pytest.raises(BoardError, match=words):
+        lab.board.load({"tasks": tasks})
+    assert lab.board.counts() == {}
+
+
+def test_signature_ignores_times_numbers_and_paths():
+    assert signature("at 10:42 /tmp/a1/x.py line 7: boom") == signature("at 11:03 /tmp/b2/x.py line 9: boom") != signature("other")

@@ -1,0 +1,8 @@
+{
+  "name": "swarmboard",
+  "version": "1.0.0",
+  "description": "One board for swarms and workflows of coding agents: claims, checks, stronger agents when stuck, nothing done twice.",
+  "author": {"name": "decentralizeallengineering"},
+  "homepage": "https://github.com/decentralizeallengineering/swarmboard",
+  "license": "Apache-2.0"
+}

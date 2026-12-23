@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmboard"
+version = "1.0.0"
+description = "One board for swarms and workflows of coding agents: claims, checks, stronger agents when stuck, nothing done twice"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "Apache-2.0"}
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+swarmboard = "swarmboard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
