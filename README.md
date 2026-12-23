@@ -20,7 +20,7 @@ The finished work is on the branch `swarm/board`. Your own checkout is not touch
 pip install git+https://github.com/decentralizeallengineering/swarmboard
 ```
 
-Linux and macOS, Python 3.9 or newer, git. As a Claude Code plugin it brings two skills: writing a plan, and [choosing a design](skills/choose-design/SKILL.md) (when to use a swarm, a pipeline, one agent, and when to change):
+Linux and macOS, Python 3.11 or newer, git. As a Claude Code plugin it brings two skills: writing a plan, and [choosing a design](skills/choose-design/SKILL.md) (when to use a swarm, a pipeline, one agent, and when to change):
 
 ```
 /plugin marketplace add decentralizeallengineering/swarmboard
