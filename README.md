@@ -8,6 +8,8 @@ A swarm is many workers on the board. A workflow is a board whose tasks wait for
 
 ## Install
 
+Ubuntu and Debian refuse `pip install` outside a virtual environment. There, first run `sudo apt install git python3-venv && python3 -m venv .venv && . .venv/bin/activate`.
+
 ```
 pip install git+https://github.com/decentralizeallengineering/swarmboard
 ```
