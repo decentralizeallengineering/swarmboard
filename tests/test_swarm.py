@@ -101,6 +101,45 @@ def test_what_a_killed_merge_leaves_behind_does_not_block_the_next_run(lab, left
     assert lab.shipped("b") == "x"
 
 
+def copies(lab):
+    return sorted(p.name for p in lab.board.path.parent.glob("run-*")), lab.git("worktree", "list").count("/run-")
+
+
+def killed_at_work(lab, goal):
+    """A swarm killed while its agent works. The agent lives on."""
+    lab.board.load({"tasks": [write("a", goal=goal)]})
+    code = "import sys; from swarmboard.board import Board; from swarmboard.swarm import Swarm; Swarm(Board(sys.argv[1]), sys.argv[2], sys.argv[3:]).run()"
+    one = subprocess.Popen([sys.executable, "-c", code, str(lab.board.path), str(lab.repo), AGENT], env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")})
+    log, end = lab.board.path.parent / "prompts.log", time.time() + 30
+    log.unlink(missing_ok=True)
+    while not log.exists() and time.time() < end:
+        time.sleep(0.05)
+    one.kill()
+    one.wait()
+
+
+def test_the_next_start_removes_the_working_copies_of_killed_runs(lab):
+    for _ in range(3):
+        killed_at_work(lab, "write a x sleep 1")
+        time.sleep(1.5)
+    assert copies(lab)[1]
+    assert lab.run(write("a")), lab.said
+    assert copies(lab) == ([], 0)
+
+
+def test_a_working_copy_stays_while_its_agent_or_its_swarm_lives_and_so_does_a_folder_of_yours(lab):
+    yours = lab.board.path.parent / "run-notes/work"
+    yours.mkdir(parents=True)
+    killed_at_work(lab, "write a x sleep 4")
+    lab.swarm().sweep()
+    assert copies(lab)[1] == 1  # the agent outlived its swarm
+    time.sleep(4.5)
+    with lab.swarm().worktree() as work:
+        lab.swarm().sweep()
+        assert copies(lab)[1] == 1 and (work / "read.me").exists()
+    assert copies(lab) == (["run-notes"], 0) and yours.exists()
+
+
 def test_finished_work_survives_a_stop(lab):
     tasks = [write(f"f{n}") for n in range(6)]
     assert not lab.run(*tasks, max_runs=3)

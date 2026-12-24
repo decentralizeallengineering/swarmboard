@@ -4,6 +4,7 @@ import fnmatch
 import hashlib
 import os
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -35,7 +36,7 @@ class Swarm:
         self.home = board.path.resolve().parent
         self.branch, self.trunk = "swarm/" + (self.home.name if self.home.name != ".swarmboard" else "board"), self.home / "trunk"
         self.stop, self.count, self.guard = threading.Event(), 0, threading.Lock()
-        self.calm_at, self.outages = 0.0, 0
+        self.calm_at, self.outages, self.held = 0.0, 0, {}
 
     # shell and git
     def git(self, *args, at=None, check=True):
@@ -50,7 +51,7 @@ class Swarm:
         with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+") as said:
             said.write(stdin)
             said.seek(0)
-            process = subprocess.Popen(command, shell=True, cwd=at, stdin=said, stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            process = subprocess.Popen(command, shell=True, cwd=at, stdin=said, stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True, pass_fds=self.held.get(at, ()))
             end, code = time.time() + timeout, None
             while code is None:
                 try:
@@ -82,10 +83,30 @@ class Swarm:
             pass
         return True
 
+    def sweep(self):
+        """Remove the working copies of killed runs. A run and its agent hold the lock in their folder; the system frees it when both are gone."""
+        for path in self.home.glob("run-*/lock"):
+            try:
+                with open(path) as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    work = path.with_name("work")
+                    with self.guard:
+                        self.git("worktree", "unlock", str(work), check=False)  # a killed "worktree add" leaves it locked
+                    if work.exists():
+                        shutil.rmtree(work)
+                    path.unlink()
+                    path.parent.rmdir()
+            except (BlockingIOError, FileNotFoundError):  # at work, or just finished
+                continue
+            except OSError as error:
+                self.say(f"cannot remove an old working copy: {error}")
+        with self.guard:
+            self.git("worktree", "prune")
+
     def prepare(self):
         self.board.free_dead(os.uname().nodename, self.alive)
+        self.sweep()
         with self.landing():  # nobody merges now, so a git lock on our branch or worktree was left by a killed git
-            self.git("worktree", "prune")
             shared = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
             (shared / "refs/heads" / f"{self.branch}.lock").unlink(missing_ok=True)
             if self.git("rev-parse", "-q", "--verify", self.branch, check=False).returncode:
@@ -101,14 +122,22 @@ class Swarm:
     @contextmanager
     def worktree(self):
         room = Path(tempfile.mkdtemp(prefix="run-", dir=self.home))
-        with self.guard:  # git edits one shared list of worktrees
-            self.git("worktree", "add", "-q", "--detach", str(room / "work"), self.branch)
-        try:
-            yield room / "work"
-        finally:
-            with self.guard:
-                self.git("worktree", "remove", "--force", str(room / "work"), check=False)
-            room.rmdir() if not any(room.iterdir()) else None
+        work = room / "work"
+        with open(room / "new", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            os.rename(room / "new", room / "lock")  # seen by sweep only once it is held
+            self.held[work] = (lock.fileno(),)
+            try:
+                with self.guard:  # git edits one shared list of worktrees
+                    self.git("worktree", "add", "-q", "--detach", str(work), self.branch)
+                yield work
+            finally:
+                del self.held[work]
+                with self.guard:
+                    self.git("worktree", "remove", "--force", str(work), check=False)
+                if not work.exists():
+                    (room / "lock").unlink()
+                    room.rmdir() if not any(room.iterdir()) else None
 
     # one run
     def prompt(self, task, protect):
@@ -218,6 +247,7 @@ class Swarm:
             for one in crowd:
                 one.join(30)
             return False
+        self.sweep()  # also what agents of a killed swarm still held at the start
         if set(self.board.counts()) - {"done"}:
             return False
         final = self.board.setting("final")
