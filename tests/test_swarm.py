@@ -93,6 +93,14 @@ Swarm(Board(sys.argv[1]), sys.argv[2], sys.argv[3:]).run()"""
     assert len(lab.prompts()) - 1 == runs  # the agent was not asked again
 
 
+@pytest.mark.parametrize("left", [".git/worktrees/trunk/index.lock", ".git/worktrees/trunk/ORIG_HEAD.lock", ".git/refs/heads/swarm/board.lock", "../.swarmboard/trunk/b"])
+def test_what_a_killed_merge_leaves_behind_does_not_block_the_next_run(lab, left):
+    assert lab.run(write("a"))
+    (lab.repo / left).write_text("")
+    assert lab.run(write("a"), write("b"), minutes=0.2), lab.said
+    assert lab.shipped("b") == "x"
+
+
 def test_finished_work_survives_a_stop(lab):
     tasks = [write(f"f{n}") for n in range(6)]
     assert not lab.run(*tasks, max_runs=3)

@@ -84,13 +84,19 @@ class Swarm:
 
     def prepare(self):
         self.board.free_dead(os.uname().nodename, self.alive)
-        self.git("worktree", "prune")
-        if self.git("rev-parse", "-q", "--verify", self.branch, check=False).returncode:
-            self.git("branch", self.branch, "HEAD")
-        if not (self.trunk / ".git").exists():
-            self.git("worktree", "add", "-q", "--force", str(self.trunk), self.branch)
-        self.git("merge", "--abort", at=self.trunk, check=False)
-        self.git("reset", "-q", "--hard", at=self.trunk)
+        with self.landing():  # nobody merges now, so a git lock on our branch or worktree was left by a killed git
+            self.git("worktree", "prune")
+            shared = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+            (shared / "refs/heads" / f"{self.branch}.lock").unlink(missing_ok=True)
+            if self.git("rev-parse", "-q", "--verify", self.branch, check=False).returncode:
+                self.git("branch", self.branch, "HEAD")
+            if not (self.trunk / ".git").exists():
+                self.git("worktree", "add", "-q", "--force", str(self.trunk), self.branch)
+            for lock in Path(self.git("rev-parse", "--absolute-git-dir", at=self.trunk).stdout.strip()).glob("*.lock"):
+                lock.unlink(missing_ok=True)
+            self.git("merge", "--abort", at=self.trunk, check=False)
+            self.git("reset", "-q", "--hard", at=self.trunk)
+            self.git("clean", "-qfd", at=self.trunk)
 
     @contextmanager
     def worktree(self):
