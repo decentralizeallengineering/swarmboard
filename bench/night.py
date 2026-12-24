@@ -43,9 +43,14 @@ kept = landed()
 print(f"killed after {time.time() - began:.0f} s with {kept} of {tasks} landed; starting again")
 (home / "outage").touch()
 code = board(*run, stdout=subprocess.DEVNULL).wait()
-right = sum(git("show", f"swarm/board:out/{n}.txt").strip() == f"done{n}" for n in range(tasks))
+there = {path: git("show", f"swarm/board:{path}").strip() for path in git("ls-tree", "-r", "--name-only", "swarm/board").split()}
+wrong = [n for n in range(tasks) if there.get(f"out/{n}.txt") != f"done{n}"]
+right = tasks - len(wrong)
 board("status").wait()
 twice = sqlite3.connect(home / "board.db").execute("select count(*) from (select task from runs where outcome='done' group by task having count(*) > 1)").fetchone()[0]
 print(f"{right} of {tasks} results are on the branch and right; {twice} finished tasks were done twice; {time.time() - began:.0f} s in all; exit {code}")
+for n in wrong:  # who wrote or removed it, and what the board believes
+    print(f"MISSING t{n}:", *sqlite3.connect(home / "board.db").execute("select state, result, why from tasks where id=?", (f"t{n}",)).fetchone())
+    print(git("log", "--format=%h %cd %s", "--date=iso", "--name-status", "swarm/board", "--", f"out/{n}.txt"))
 shutil.rmtree(room)
 sys.exit(code or right != tasks or twice)

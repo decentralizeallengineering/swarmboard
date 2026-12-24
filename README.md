@@ -63,10 +63,11 @@ Each of these went wrong for us while running agents. Each has a test.
 |---|---|
 | agents repeated a failure all night | the same failure twice moves the task to the next stronger agent; at the top it stops and says why |
 | landing was slower than building | a landing reruns only that task's check; the full suite runs once at the end |
-| work passed alone and broke beside other work | the check runs again on the merged code, and a merge that breaks it is taken back |
+| work passed alone and broke beside other work | the check runs again on the merged code, and the branch moves only when it passes |
 | a check passed without any work | a check that passes before the agent starts is refused |
 | an agent edited the test instead of the code | protected files cannot land |
 | an outage used up every task's tries | an outage costs no try, and the whole swarm waits once instead of each agent alone |
+| git's background clean-up let two working copies share one index, and landed work was deleted again | every working copy has its own name in git, and the swarm's git commands no longer start that clean-up |
 | a killed run lost or repeated finished work | every claim has a lease; finished tasks are never run again, also when the kill came between merging and recording; the next start removes the working copies of killed runs |
 | the swarm ran on and on | a time limit always, and a limit on runs if you set `--max-runs` |
 
@@ -85,6 +86,7 @@ Measured on 8 processor cores. The automatic tests run it ten times. This proves
 
 - One machine. The board is a local file.
 - Agents run with the rights you give them. A worktree is not a sandbox.
+- `swarmboard status` says what was true when each task landed. Later work can still undo it; `final` checks the whole.
 - The checks decide. A weak check lets weak work through.
 
 ## Neighbours

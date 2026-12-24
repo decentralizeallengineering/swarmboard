@@ -1,6 +1,7 @@
 """What a person relies on when they leave a swarm alone for a night. Agents are stand-ins, git and SQLite are real."""
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -45,6 +46,12 @@ def lab(tmp_path):
     return lab
 
 
+def process(lab, *ladder, patch="", **env):
+    """A swarm of its own, so that it can be killed."""
+    code = f"import os, signal, sys; from swarmboard.board import Board; from swarmboard.swarm import Swarm\n{patch}\nSwarm(Board(sys.argv[1]), sys.argv[2], sys.argv[3:]).run()"
+    return subprocess.Popen([sys.executable, "-c", code, str(lab.board.path), str(lab.repo), *ladder], env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src"), **env})
+
+
 def write(name, text="x", **more):
     return {"id": name.replace("/", "-"), "goal": f"write {name} {text}", "check": f"grep -q {text} {name}", **more}
 
@@ -76,18 +83,13 @@ def test_a_restart_frees_the_claims_of_a_killed_swarm_at_once(lab):
 def test_a_kill_between_merging_and_recording_keeps_the_work(lab, ladder, runs):
     task = write("a", goal="hard: write a x")
     lab.board.load({"tasks": [task]})
-    killed = """import os, signal, sys
-from swarmboard.board import Board
-from swarmboard.swarm import Swarm
-record = Board.finish
+    patch = """record = Board.finish
 def finish(self, task, worker, step, began, outcome, *rest):
     if outcome == "done":
         os.kill(os.getpid(), signal.SIGKILL)
     return record(self, task, worker, step, began, outcome, *rest)
-Board.finish = finish
-Swarm(Board(sys.argv[1]), sys.argv[2], sys.argv[3:]).run()"""
-    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
-    assert subprocess.run([sys.executable, "-c", killed, str(lab.board.path), str(lab.repo), *ladder], env=env, timeout=60).returncode == -signal.SIGKILL
+Board.finish = finish"""
+    assert process(lab, *ladder, patch=patch).wait(60) == -signal.SIGKILL
     assert lab.shipped("a") == "x" and lab.board.counts() == {"running": 1}
     assert lab.run(task, ladder=ladder, minutes=0.2), lab.said
     assert len(lab.prompts()) - 1 == runs  # the agent was not asked again
@@ -101,6 +103,33 @@ def test_what_a_killed_merge_leaves_behind_does_not_block_the_next_run(lab, left
     assert lab.shipped("b") == "x"
 
 
+def test_a_kill_while_the_merged_code_is_checked_leaves_nothing_unproven_on_the_branch(lab):
+    two = {"id": "two", "goal": "write two x sleep 1", "check": 'test -f two && { ! test -f b || { mkdir "$SWARMBOARD_DB.killed" && kill -9 $PPID; false; }; }'}
+    lab.board.load({"tasks": [two, write("b")]})
+    assert process(lab, AGENT).wait(60) == -signal.SIGKILL
+    assert lab.shipped("b") == "x" and "two" not in lab.git("ls-tree", "--name-only", "swarm/board").split()
+
+
+def test_the_next_start_waits_for_a_git_that_outlived_its_swarm(lab, tmp_path):
+    (tmp_path / "bin").mkdir()
+    slow = tmp_path / "bin/git"
+    slow.write_text(f'#!/bin/sh\ncase "$*" in *" merge -q "*) kill -9 $PPID; sleep 1; "{shutil.which("git")}" "$@"; touch "{tmp_path}/merged"; exit;; esac\nexec "{shutil.which("git")}" "$@"\n')
+    slow.chmod(0o755)
+    lab.board.load({"tasks": [write("a")]})
+    assert process(lab, AGENT, PATH=f"{slow.parent}:{os.environ['PATH']}").wait(60) == -signal.SIGKILL
+    lab.swarm().prepare()
+    assert (tmp_path / "merged").exists()
+    assert lab.run(write("a")) and lab.shipped("a") == "x"
+
+
+def test_a_working_copy_whose_entry_git_removed_cannot_undo_what_others_landed(lab):
+    """git tidies its list of worktrees in the background. A moment late, it removes the entry of a new working copy that got the name of an old one."""
+    late = f'P=$(cat); case "$P" in *"write a "*) mkdir ../../late && rm -r "$(git rev-parse --absolute-git-dir)";; esac; echo "$P" | {AGENT}'
+    lab.run(write("a", goal="write a x sleep 2.5"), write("b", goal="write b x sleep 1"), *[write(n, goal=f"write {n} x sleep 3", needs=["b"]) for n in "cd"], ladder=[late])
+    assert lab.board.counts() == {"done": 4}, lab.said
+    assert set("abcd") <= set(lab.git("ls-tree", "--name-only", "swarm/board").split())
+
+
 def copies(lab):
     return sorted(p.name for p in lab.board.path.parent.glob("run-*")), lab.git("worktree", "list").count("/run-")
 
@@ -108,8 +137,7 @@ def copies(lab):
 def killed_at_work(lab, goal):
     """A swarm killed while its agent works. The agent lives on."""
     lab.board.load({"tasks": [write("a", goal=goal)]})
-    code = "import sys; from swarmboard.board import Board; from swarmboard.swarm import Swarm; Swarm(Board(sys.argv[1]), sys.argv[2], sys.argv[3:]).run()"
-    one = subprocess.Popen([sys.executable, "-c", code, str(lab.board.path), str(lab.repo), AGENT], env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")})
+    one = process(lab, AGENT)
     log, end = lab.board.path.parent / "prompts.log", time.time() + 30
     log.unlink(missing_ok=True)
     while not log.exists() and time.time() < end:

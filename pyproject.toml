@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "swarmboard"
-version = "1.0.0"
+version = "1.0.1"
 description = "One board for swarms and workflows of coding agents: claims, checks, stronger agents when stuck, nothing done twice"
 readme = "README.md"
 requires-python = ">=3.11"

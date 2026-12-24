@@ -36,11 +36,13 @@ class Swarm:
         self.home = board.path.resolve().parent
         self.branch, self.trunk = "swarm/" + (self.home.name if self.home.name != ".swarmboard" else "board"), self.home / "trunk"
         self.stop, self.count, self.guard = threading.Event(), 0, threading.Lock()
-        self.calm_at, self.outages, self.held = 0.0, 0, {}
+        self.calm_at, self.outages, self.held, self.lock = 0.0, 0, {}, None
 
     # shell and git
     def git(self, *args, at=None, check=True):
-        done = subprocess.run(["git", "-c", "user.name=swarmboard", "-c", "user.email=swarmboard@localhost", "-c", "core.hooksPath=/dev/null", *args], cwd=at or self.repo, capture_output=True, text=True)
+        settings = ("user.name=swarmboard", "user.email=swarmboard@localhost", "core.hooksPath=/dev/null", "maintenance.auto=false")  # its clean-up races with new worktrees
+        held = (self.lock,) if at == self.trunk else ()  # a git that outlives a killed swarm keeps the next start waiting until it is done
+        done = subprocess.run(["git", *(a for s in settings for a in ("-c", s)), *args], cwd=at or self.repo, capture_output=True, text=True, pass_fds=held)
         if check and done.returncode:
             raise RuntimeError(f"git {' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[-300:]}")
         return done
@@ -71,7 +73,11 @@ class Swarm:
     def landing(self):
         with open(self.home / "land.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+            self.lock = lock.fileno()
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)  # also when something git started still has the file open
 
     @staticmethod
     def alive(pid):
@@ -89,10 +95,9 @@ class Swarm:
             try:
                 with open(path) as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    work = path.with_name("work")
-                    with self.guard:
-                        self.git("worktree", "unlock", str(work), check=False)  # a killed "worktree add" leaves it locked
-                    if work.exists():
+                    for work in path.parent.glob("work*"):
+                        with self.guard:
+                            self.git("worktree", "unlock", str(work), check=False)  # a killed "worktree add" leaves it locked
                         shutil.rmtree(work)
                     path.unlink()
                     path.parent.rmdir()
@@ -115,14 +120,17 @@ class Swarm:
                 self.git("worktree", "add", "-q", "--force", str(self.trunk), self.branch)
             for lock in Path(self.git("rev-parse", "--absolute-git-dir", at=self.trunk).stdout.strip()).glob("*.lock"):
                 lock.unlink(missing_ok=True)
-            self.git("merge", "--abort", at=self.trunk, check=False)
-            self.git("reset", "-q", "--hard", at=self.trunk)
-            self.git("clean", "-qfd", at=self.trunk)
+            self.back()
+
+    def back(self):
+        """The trunk shows the branch again, whatever a merge or a check left there."""
+        self.git("checkout", "-qf", self.branch, at=self.trunk)
+        self.git("clean", "-qfd", at=self.trunk)
 
     @contextmanager
     def worktree(self):
         room = Path(tempfile.mkdtemp(prefix="run-", dir=self.home))
-        work = room / "work"
+        work = room / f"work-{room.name[4:]}"  # git lists it by this name. A name used twice could share one index with an older copy, and undo landed work
         with open(room / "new", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             os.rename(room / "new", room / "lock")  # seen by sweep only once it is held
@@ -185,18 +193,19 @@ class Swarm:
         with self.landing():
             if not alive(commit):
                 return "stopped", "the claim was lost", None
-            before = self.git("rev-parse", "HEAD", at=self.trunk).stdout.strip()
-            moved = self.git("rev-parse", f"{commit}^").stdout.strip() != before
-            merged = self.git("merge", "-q", "--no-edit", "-m", f"land {task['id']}", commit, at=self.trunk, check=False)
-            if merged.returncode:
-                self.git("merge", "--abort", at=self.trunk, check=False)
-                return "conflict", merged.stdout[-600:], ""
-            if moved:
-                code, told = self.shell(task["check"], self.trunk, self.check_timeout, alive=alive)
-                self.git("clean", "-qfd", at=self.trunk)
-                if code:
-                    self.git("reset", "-q", "--hard", before, at=self.trunk)
-                    return "conflict", f"passes alone, fails beside the newest work: {told[-800:]}", ""
+            moved = self.git("rev-parse", f"{commit}^").stdout != self.git("rev-parse", self.branch).stdout
+            self.git("checkout", "-q", "--detach", at=self.trunk)  # the branch moves only when the check has passed: a kill before that leaves nothing on it
+            try:
+                merged = self.git("merge", "-q", "--no-edit", "-m", f"land {task['id']}", commit, at=self.trunk, check=False)
+                if merged.returncode:
+                    return "conflict", merged.stdout[-600:], ""
+                if moved:
+                    code, told = self.shell(task["check"], self.trunk, self.check_timeout, alive=alive)
+                    if code:
+                        return "conflict", f"passes alone, fails beside the newest work: {told[-800:]}", ""
+                self.git("branch", "-f", self.branch, "HEAD", at=self.trunk)
+            finally:
+                self.back()
             return "done", "", commit
 
     # the crowd
