@@ -6,13 +6,20 @@ One board that many coding agents work from. An agent takes a task, works in its
 
 A swarm is many workers on the board. A workflow is a board whose tasks wait for each other. It is the same machinery, one SQLite file and about 500 lines of Python.
 
+Try it in any git repository with at least one commit. The agent here is a plain shell command, so this needs no model:
+
 ```
-$ swarmboard plan plan.json
-$ swarmboard run --agent "claude -p --model haiku" --agent "claude -p --model opus" --agents 8
-$ swarmboard status
+echo '{"tasks": [{"id": "hello", "goal": "Write hello.txt.", "check": "grep -q hello hello.txt"}]}' > plan.json
+swarmboard plan plan.json
+swarmboard run --agent "echo hello > hello.txt"
+git show swarm/board:hello.txt
 ```
 
-The finished work is on the branch `swarm/board`. Your own checkout is not touched.
+The finished work is on the branch `swarm/board`. Your own checkout is not touched, except for the folder `.swarmboard/`; add it to `.gitignore`. With real agents, from cheap to strong:
+
+```
+swarmboard run --agent "claude -p --permission-mode acceptEdits --model haiku" --agent "claude -p --permission-mode acceptEdits --model opus" --agents 8
+```
 
 ## Install
 
@@ -27,7 +34,9 @@ Linux, Python 3.11 or newer, git. Not tested on macOS; it does not run on Window
 /plugin install swarmboard@swarmboard
 ```
 
-## A plan
+## A larger plan
+
+`make test` and `tools/has_docstring.py` stand for commands of your own project.
 
 ```json
 {"protect": ["tests/*"],
@@ -54,19 +63,19 @@ Each of these went wrong for us while running agents. Each has a test.
 | a check passed without any work | a check that passes before the agent starts is refused |
 | an agent edited the test instead of the code | protected files cannot land |
 | an outage used up every task's tries | an outage costs no try, and the whole swarm waits once instead of each agent alone |
-| a killed run lost or repeated finished work | every claim has a lease; finished tasks are never run again |
+| a killed run lost or repeated finished work | every claim has a lease; finished tasks are never run again, also when the kill came between merging and recording |
 | the swarm ran on and on | a time limit always, and a limit on runs if you set `--max-runs` |
 
-## A bad night in 20 seconds
+## A bad night in a minute
 
-`python3 bench/night.py` runs 200 tasks on 40 stand-in agents that take 1 to 3 seconds each. One task in eight is too hard for the weak agent, the model service fails, and halfway the whole swarm is killed with SIGKILL and started again:
+In a clone of this repository, `python3 bench/night.py` runs 200 tasks on 40 stand-in agents that take 1 to 3 seconds each. One task in eight is too hard for the weak agent, the model service fails, and halfway the whole swarm is killed with SIGKILL and started again:
 
 ```
-killed after 9 s with 100 of 200 landed; starting again
-200 of 200 results are on the branch and right; 0 finished tasks were done twice; 20 s in all; exit 0
+killed after 17 s with 100 of 200 landed; starting again
+200 of 200 results are on the branch and right; 0 finished tasks were done twice; 41 s in all; exit 0
 ```
 
-This proves the machinery. It says nothing about how good your agents are.
+Measured on 8 processor cores. The automatic tests run it ten times. This proves the machinery. It says nothing about how good your agents are.
 
 ## Limits
 
@@ -76,4 +85,4 @@ This proves the machinery. It says nothing about how good your agents are.
 
 ## Neighbours
 
-[supra-orchestrator](https://github.com/decentralizeallengineering/supra-orchestrator) keeps track of sessions a person talks to; swarmboard hands tasks to agents nobody talks to. [landbot](https://github.com/decentralizeallengineering/landbot) is a merge queue for branches that already exist. [escalator](https://github.com/decentralizeallengineering/escalator) takes one patch from a local model to a stronger one. [decaying-context-marketplace](https://github.com/decentralizeallengineering/decaying-context-marketplace) keeps facts across boards.
+For independent commands that need no checks, retries or git, use GNU parallel. [supra-orchestrator](https://github.com/decentralizeallengineering/supra-orchestrator) keeps track of sessions a person talks to; swarmboard hands tasks to agents nobody talks to. [landbot](https://github.com/decentralizeallengineering/landbot) is a merge queue for branches that already exist. [escalator](https://github.com/decentralizeallengineering/escalator) is for models that can only answer with text: it applies their patch for them. swarmboard needs agents that edit files themselves. [decaying-context-marketplace](https://github.com/decentralizeallengineering/decaying-context-marketplace) keeps facts across boards.
