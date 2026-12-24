@@ -1,6 +1,7 @@
 """What a person relies on when they leave a swarm alone for a night. Agents are stand-ins, git and SQLite are real."""
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -69,6 +70,27 @@ def test_a_restart_frees_the_claims_of_a_killed_swarm_at_once(lab):
     lab.board.load({"tasks": [write("a")]})
     lab.board.claim(f"{os.uname().nodename}-{gone.pid}-0", lease=3600)
     assert lab.run(write("a"), minutes=0.1)
+
+
+@pytest.mark.parametrize("ladder, runs", [((AGENT,), 1), ((AGENT + " weak", AGENT + " strong"), 3)])
+def test_a_kill_between_merging_and_recording_keeps_the_work(lab, ladder, runs):
+    task = write("a", goal="hard: write a x")
+    lab.board.load({"tasks": [task]})
+    killed = """import os, signal, sys
+from swarmboard.board import Board
+from swarmboard.swarm import Swarm
+record = Board.finish
+def finish(self, task, worker, step, began, outcome, *rest):
+    if outcome == "done":
+        os.kill(os.getpid(), signal.SIGKILL)
+    return record(self, task, worker, step, began, outcome, *rest)
+Board.finish = finish
+Swarm(Board(sys.argv[1]), sys.argv[2], sys.argv[3:]).run()"""
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
+    assert subprocess.run([sys.executable, "-c", killed, str(lab.board.path), str(lab.repo), *ladder], env=env, timeout=60).returncode == -signal.SIGKILL
+    assert lab.shipped("a") == "x" and lab.board.counts() == {"running": 1}
+    assert lab.run(task, ladder=ladder, minutes=0.2), lab.said
+    assert len(lab.prompts()) - 1 == runs  # the agent was not asked again
 
 
 def test_finished_work_survives_a_stop(lab):

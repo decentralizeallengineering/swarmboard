@@ -114,10 +114,14 @@ class Swarm:
     def attempt(self, task, worker):
         """(outcome, note, result) of one run."""
         protect, step = self.board.setting("protect", []), min(task["step"], len(self.ladder) - 1)
-        alive = lambda: self.board.beat(task["id"], worker, self.lease)
+        alive = lambda commit=None: self.board.beat(task["id"], worker, self.lease, commit)
         with self.worktree() as work:
-            if task["check"] and self.board.is_new(task["id"]):
+            # a worker killed after merging and before recording left its commit on the branch
+            landed = task["result"] and self.git("merge-base", "--is-ancestor", task["result"], self.branch, check=False).returncode == 0
+            if task["check"] and (landed or self.board.is_new(task["id"])):
                 code, _ = self.shell(task["check"], work, self.check_timeout, alive=alive)
+                if code == 0 and landed:
+                    return "done", "", task["result"]
                 if code == 0:
                     return "hollow", "the check already passes before any work, so it proves nothing: write a check that fails first", None
             code, said = self.shell(self.ladder[step], work, self.timeout, self.prompt(task, protect), alive)
@@ -144,18 +148,20 @@ class Swarm:
     def land(self, task, commit, alive):
         """Merge, then run this task's own check on the merged tree. The full suite runs once, at the end."""
         with self.landing():
+            if not alive(commit):
+                return "stopped", "the claim was lost", None
             before = self.git("rev-parse", "HEAD", at=self.trunk).stdout.strip()
             moved = self.git("rev-parse", f"{commit}^").stdout.strip() != before
             merged = self.git("merge", "-q", "--no-edit", "-m", f"land {task['id']}", commit, at=self.trunk, check=False)
             if merged.returncode:
                 self.git("merge", "--abort", at=self.trunk, check=False)
-                return "conflict", merged.stdout[-600:], None
+                return "conflict", merged.stdout[-600:], ""
             if moved:
                 code, told = self.shell(task["check"], self.trunk, self.check_timeout, alive=alive)
                 self.git("clean", "-qfd", at=self.trunk)
                 if code:
                     self.git("reset", "-q", "--hard", before, at=self.trunk)
-                    return "conflict", f"passes alone, fails beside the newest work: {told[-800:]}", None
+                    return "conflict", f"passes alone, fails beside the newest work: {told[-800:]}", ""
             return "done", "", commit
 
     # the crowd

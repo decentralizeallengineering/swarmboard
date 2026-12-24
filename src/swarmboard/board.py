@@ -133,10 +133,10 @@ class Board:
                 if name == host and not alive(int(pid)):
                     db.execute("update tasks set state='open', worker=null, lease=0 where id=?", (row["id"],))
 
-    def beat(self, task, worker, lease):
-        """Keep the claim. False means another worker has it now, and this one must stop."""
+    def beat(self, task, worker, lease, commit=None):
+        """Keep the claim, and note the commit about to be merged. False means another worker has it now, and this one must stop."""
         with self.open(write=True) as db:
-            return db.execute("update tasks set lease=? where id=? and worker=? and state='running'", (time.time() + lease, task, worker)).rowcount == 1
+            return db.execute("update tasks set lease=?, result=coalesce(?, result) where id=? and worker=? and state='running'", (time.time() + lease, commit, task, worker)).rowcount == 1
 
     def finish(self, task, worker, step, began, outcome, note="", result=None, signature=None, steps=1, tries=3):
         """Record one run and decide what happens next. Outcomes: done, failed, conflict, hollow, fault, stopped."""
