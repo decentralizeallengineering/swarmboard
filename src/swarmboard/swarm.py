@@ -124,7 +124,7 @@ class Swarm:
 
     def back(self):
         """The trunk shows the branch again, whatever a merge or a check left there."""
-        self.git("checkout", "-qf", self.branch, at=self.trunk)
+        self.git("checkout", "-qf", "--ignore-other-worktrees", self.branch, at=self.trunk)  # somebody may be looking at the branch
         self.git("clean", "-qfd", at=self.trunk)
 
     @contextmanager
@@ -203,7 +203,7 @@ class Swarm:
                     code, told = self.shell(task["check"], self.trunk, self.check_timeout, alive=alive)
                     if code:
                         return "conflict", f"passes alone, fails beside the newest work: {told[-800:]}", ""
-                self.git("branch", "-f", self.branch, "HEAD", at=self.trunk)
+                self.git("update-ref", f"refs/heads/{self.branch}", "HEAD", at=self.trunk)
             finally:
                 self.back()
             return "done", "", commit

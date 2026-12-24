@@ -130,6 +130,13 @@ def test_a_working_copy_whose_entry_git_removed_cannot_undo_what_others_landed(l
     assert set("abcd") <= set(lab.git("ls-tree", "--name-only", "swarm/board").split())
 
 
+def test_somebody_who_looks_at_the_branch_does_not_stop_the_next_landing(lab):
+    assert lab.run(write("a"))
+    lab.git("checkout", "-q", "--ignore-other-worktrees", "swarm/board")
+    assert lab.run(write("b")), lab.said
+    assert lab.shipped("b") == "x"
+
+
 def copies(lab):
     return sorted(p.name for p in lab.board.path.parent.glob("run-*")), lab.git("worktree", "list").count("/run-")
 
