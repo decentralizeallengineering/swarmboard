@@ -6,6 +6,21 @@ One board that many coding agents work from. An agent takes a task, works in its
 
 A swarm is many workers on the board. A workflow is a board whose tasks wait for each other. It is the same machinery, one SQLite file and about 500 lines of Python.
 
+## Install
+
+```
+pip install git+https://github.com/decentralizeallengineering/swarmboard
+```
+
+Linux, Python 3.11 or newer, git. Not tested on macOS; it does not run on Windows. As a Claude Code plugin it brings two skills: writing a plan, and [choosing a design](skills/choose-design/SKILL.md) (when to use a swarm, a pipeline, one agent, and when to change):
+
+```
+/plugin marketplace add decentralizeallengineering/swarmboard
+/plugin install swarmboard@swarmboard
+```
+
+## Example
+
 Try it in any git repository with at least one commit. The agent here is a plain shell command, so this needs no model:
 
 ```
@@ -19,19 +34,6 @@ The finished work is on the branch `swarm/board`. Your own checkout is not touch
 
 ```
 swarmboard run --agent "claude -p --permission-mode acceptEdits --model haiku" --agent "claude -p --permission-mode acceptEdits --model opus" --agents 8
-```
-
-## Install
-
-```
-pip install git+https://github.com/decentralizeallengineering/swarmboard
-```
-
-Linux, Python 3.11 or newer, git. Not tested on macOS; it does not run on Windows. As a Claude Code plugin it brings two skills: writing a plan, and [choosing a design](skills/choose-design/SKILL.md) (when to use a swarm, a pipeline, one agent, and when to change):
-
-```
-/plugin marketplace add decentralizeallengineering/swarmboard
-/plugin install swarmboard@swarmboard
 ```
 
 ## A larger plan
@@ -63,7 +65,7 @@ Each of these went wrong for us while running agents. Each has a test.
 | a check passed without any work | a check that passes before the agent starts is refused |
 | an agent edited the test instead of the code | protected files cannot land |
 | an outage used up every task's tries | an outage costs no try, and the whole swarm waits once instead of each agent alone |
-| a killed run lost or repeated finished work | every claim has a lease; finished tasks are never run again, also when the kill came between merging and recording |
+| a killed run lost or repeated finished work | every claim has a lease; finished tasks are never run again, also when the kill came between merging and recording; the next start removes the working copies of killed runs |
 | the swarm ran on and on | a time limit always, and a limit on runs if you set `--max-runs` |
 
 ## A bad night in a minute
